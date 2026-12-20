@@ -208,6 +208,7 @@ export default function App() {
             <ReceiveView
               t={t}
               selfDevice={tx.selfDevice}
+              connectionState={tx.connectionState}
               settings={tx.settings}
               activeTransfers={tx.activeTransfers}
               onRotatePin={tx.rotatePin}

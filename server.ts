@@ -104,6 +104,7 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
@@ -272,8 +273,19 @@ async function startServer() {
           }
         }
 
-        const pin = existing?.pin ?? generateUniquePin(devices);
-        const pairToken = crypto.randomBytes(16).toString('hex');
+        const requestedPin = typeof msg.pin === 'string' ? msg.pin.trim() : '';
+        const requestedToken = typeof msg.pairToken === 'string' ? msg.pairToken.trim() : '';
+        const pinInUse = Array.from(devices.values()).some(
+          (d) => d.id !== id && d.pin === requestedPin
+        );
+        const pin =
+          existing?.pin ??
+          (PIN_RE.test(requestedPin) && !pinInUse ? requestedPin : generateUniquePin(devices));
+        const pairToken =
+          existing?.pairToken ??
+          (/^[a-f0-9]{32}$/i.test(requestedToken)
+            ? requestedToken.toLowerCase()
+            : crypto.randomBytes(16).toString('hex'));
 
         const device: ConnectedDevice = {
           id,

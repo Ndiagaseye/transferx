@@ -114,6 +114,32 @@ function sendBrowserNotification(title: string, body: string, enabled: boolean):
   }
 }
 
+function getOrCreateSessionSecret(key: string, generator: () => string): string {
+  try {
+    const existing = sessionStorage.getItem(key);
+    if (existing) return existing;
+    const created = generator();
+    sessionStorage.setItem(key, created);
+    return created;
+  } catch {
+    return generator();
+  }
+}
+
+function generateLocalPin(): string {
+  const arr = new Uint32Array(1);
+  crypto.getRandomValues(arr);
+  return String(100000 + (arr[0] % 900000));
+}
+
+function generateLocalPairToken(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 export function useTransferX() {
   const deviceIdRef = useRef<string>(getOrCreateDeviceId());
   const deviceInfoRef = useRef(detectDeviceInfo());
@@ -123,7 +149,18 @@ export function useTransferX() {
 
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadHistory());
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
-  const [selfDevice, setSelfDevice] = useState<SelfDevice | null>(null);
+  const [selfDevice, setSelfDevice] = useState<SelfDevice>(() => ({
+    id: deviceIdRef.current,
+    name: settings.deviceName,
+    os: deviceInfoRef.current.os,
+    kind: deviceInfoRef.current.kind,
+    browser: deviceInfoRef.current.browser,
+    pin: getOrCreateSessionSecret('transferx.pin', generateLocalPin),
+    pairToken: getOrCreateSessionSecret('transferx.pair_token', generateLocalPairToken),
+    connectedAt: Date.now(),
+    autoAccept: settings.receiveMode === 'auto',
+  }));
+  const selfDeviceRef = useRef<SelfDevice>(selfDevice);
   const [allDevices, setAllDevices] = useState<PeerDevice[]>([]);
   const [activeTransfers, setActiveTransfers] = useState<ActiveTransfer[]>([]);
   const [incomingOffers, setIncomingOffers] = useState<IncomingOffer[]>([]);
@@ -144,6 +181,16 @@ export function useTransferX() {
   useEffect(() => {
     settingsRef.current = settings;
   }, [settings]);
+
+  useEffect(() => {
+    selfDeviceRef.current = selfDevice;
+    try {
+      sessionStorage.setItem('transferx.pin', selfDevice.pin);
+      sessionStorage.setItem('transferx.pair_token', selfDevice.pairToken);
+    } catch {
+      // ignore storage restrictions
+    }
+  }, [selfDevice]);
 
   useEffect(() => {
     activeTransfersRef.current = activeTransfers;
@@ -537,6 +584,8 @@ export function useTransferX() {
             kind: deviceInfoRef.current.kind,
             browser: deviceInfoRef.current.browser,
             autoAccept: settingsRef.current.receiveMode === 'auto',
+            pin: selfDeviceRef.current.pin,
+            pairToken: selfDeviceRef.current.pairToken,
           })
         );
       };
@@ -932,6 +981,13 @@ export function useTransferX() {
   );
 
   const rotatePin = useCallback(() => {
+    const nextPin = generateLocalPin();
+    const nextToken = generateLocalPairToken();
+    setSelfDevice((prev) => ({
+      ...prev,
+      pin: nextPin,
+      pairToken: nextToken,
+    }));
     sendWsJson({ type: 'device:rotate-pin' });
   }, [sendWsJson]);
 

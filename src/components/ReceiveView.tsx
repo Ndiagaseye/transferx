@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import QRCode from 'qrcode';
+import { useMemo, useState } from 'react';
+import * as QRCodeLib from 'qrcode';
 import {
   Camera,
   Check,
@@ -18,9 +18,58 @@ import type {
 } from '../types';
 import { ActiveTransferPanel } from './ActiveTransferPanel';
 
+interface QrMatrix {
+  size: number;
+  get: (row: number, col: number) => number | boolean;
+}
+
+type QrCreateFn = (text: string, opts?: { errorCorrectionLevel?: 'L' | 'M' | 'Q' | 'H' }) => {
+  modules: QrMatrix;
+};
+
+function resolveQrCreate(): QrCreateFn | null {
+  const ns = QRCodeLib as unknown as {
+    create?: QrCreateFn;
+    default?: { create?: QrCreateFn };
+  };
+  if (typeof ns.create === 'function') return ns.create;
+  if (ns.default && typeof ns.default.create === 'function') return ns.default.create;
+  return null;
+}
+
+function buildQrSvgPath(value: string): { path: string; size: number; margin: number } | null {
+  const createFn = resolveQrCreate();
+  if (!createFn || !value) return null;
+  try {
+    const qr = createFn(value, { errorCorrectionLevel: 'M' });
+    const size = qr.modules.size;
+    const margin = 2;
+    const segments: string[] = [];
+
+    for (let r = 0; r < size; r++) {
+      let c = 0;
+      while (c < size) {
+        if (qr.modules.get(r, c)) {
+          const start = c;
+          while (c < size && qr.modules.get(r, c)) c++;
+          const runLen = c - start;
+          segments.push(`M${start + margin},${r + margin}h${runLen}v1h-${runLen}z`);
+        } else {
+          c++;
+        }
+      }
+    }
+
+    return { path: segments.join(''), size: size + margin * 2, margin };
+  } catch {
+    return null;
+  }
+}
+
 interface ReceiveViewProps {
   t: TranslationStrings;
-  selfDevice: SelfDevice | null;
+  selfDevice: SelfDevice;
+  connectionState: 'connecting' | 'online' | 'reconnecting' | 'offline';
   settings: AppSettings;
   activeTransfers: ActiveTransfer[];
   onRotatePin: () => void;
@@ -38,6 +87,7 @@ interface ReceiveViewProps {
 export function ReceiveView({
   t,
   selfDevice,
+  connectionState,
   settings,
   activeTransfers,
   onRotatePin,
@@ -51,49 +101,29 @@ export function ReceiveView({
   onClearDone,
   onPreview,
 }: ReceiveViewProps) {
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedPin, setCopiedPin] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [manualPin, setManualPin] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
 
-  const pairUrl = selfDevice
-    ? `${window.location.origin}/?pair=${selfDevice.pin}&token=${selfDevice.pairToken}`
-    : '';
+  const pairUrl = useMemo(() => {
+    const base =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}${window.location.pathname}`
+        : '/';
+    return `${base}?pair=${encodeURIComponent(selfDevice.pin)}&token=${encodeURIComponent(selfDevice.pairToken)}`;
+  }, [selfDevice.pin, selfDevice.pairToken]);
 
-  useEffect(() => {
-    if (!pairUrl) return;
-    let active = true;
-    QRCode.toDataURL(pairUrl, {
-      width: 320,
-      margin: 2,
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-      errorCorrectionLevel: 'M',
-    })
-      .then((url) => {
-        if (active) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (active) setQrDataUrl('');
-      });
-    return () => {
-      active = false;
-    };
-  }, [pairUrl]);
+  const qrSvg = useMemo(() => buildQrSvgPath(pairUrl), [pairUrl]);
 
   const handleCopyPin = () => {
-    if (!selfDevice) return;
     navigator.clipboard?.writeText(selfDevice.pin).catch(() => {});
     setCopiedPin(true);
     window.setTimeout(() => setCopiedPin(false), 1800);
   };
 
   const handleCopyLink = () => {
-    if (!pairUrl) return;
     navigator.clipboard?.writeText(pairUrl).catch(() => {});
     setCopiedLink(true);
     window.setTimeout(() => setCopiedLink(false), 1800);
@@ -118,9 +148,7 @@ export function ReceiveView({
     }
   };
 
-  const pinDisplay = selfDevice?.pin
-    ? `${selfDevice.pin.slice(0, 3)} ${selfDevice.pin.slice(3)}`
-    : '— —';
+  const pinDisplay = `${selfDevice.pin.slice(0, 3)} ${selfDevice.pin.slice(3)}`;
 
   return (
     <div className="space-y-6">
@@ -132,17 +160,28 @@ export function ReceiveView({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 items-stretch">
-        {/* QR Code Card */}
+        {/* QR Code Card — pure synchronous SVG, zero canvas/data-URI/CSP dependency */}
         <div className="lg:col-span-3 rounded-2xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 flex flex-col sm:flex-row items-center gap-7">
           <div className="shrink-0 p-3 rounded-2xl bg-white border border-slate-200 shadow-sm">
-            {qrDataUrl ? (
-              <img
-                src={qrDataUrl}
-                alt={t.receive.qrTitle}
-                className="w-48 h-48 sm:w-52 sm:h-52 block rounded-lg"
-              />
+            {qrSvg ? (
+              <svg
+                viewBox={`0 0 ${qrSvg.size} ${qrSvg.size}`}
+                width="208"
+                height="208"
+                role="img"
+                aria-label={t.receive.qrTitle}
+                shapeRendering="crispEdges"
+                className="w-48 h-48 sm:w-52 sm:h-52 block rounded-lg bg-white"
+              >
+                <rect width={qrSvg.size} height={qrSvg.size} fill="#ffffff" />
+                <path d={qrSvg.path} fill="#0f172a" />
+              </svg>
             ) : (
-              <div className="w-48 h-48 sm:w-52 sm:h-52 rounded-lg bg-slate-100 animate-pulse" />
+              <div className="w-48 h-48 sm:w-52 sm:h-52 rounded-lg bg-slate-100 flex items-center justify-center p-4 text-center">
+                <span className="font-mono text-2xl font-bold text-slate-900 tracking-[0.14em] tabular-nums">
+                  {pinDisplay}
+                </span>
+              </div>
             )}
           </div>
 
@@ -178,6 +217,11 @@ export function ReceiveView({
                   )}
                 </button>
               </div>
+              {connectionState !== 'online' && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  {t.common.reconnecting}
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
