@@ -1,0 +1,6 @@
+{
+  "name": "TRANSFERX",
+  "description": "Application universelle de transfert de fichiers direct, rapide et sécurisé entre téléphones, tablettes et ordinateurs sans câble USB ni inscription obligatoire.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
